@@ -345,44 +345,40 @@ export const updateMilestoneStatus = async (req: AuthenticatedRequest, res: Resp
     const enrichedProject = projectSummary(participants);
     const milestoneWithProject = { ...updated, projects: enrichedProject };
 
-    (async () => {
-      try {
-        const projectTitle = enrichedProject.title || 'Project';
-        const { clientAddress, freelancerAddress } = participants;
+    notificationQueue.enqueue('milestone-status', async () => {
+      const projectTitle = enrichedProject.title || 'Project';
+      const { clientAddress, freelancerAddress } = participants;
 
-        if (status === 'submitted' && clientAddress) {
-          await createNotification({
-            recipient_address: clientAddress,
-            sender_address: actor,
-            project_id: updated.project_id,
-            type: 'milestone_submitted',
-            title: 'Milestone Submitted for Review',
-            message: `Milestone '${updated.title}' for project '${projectTitle}' was submitted for review. Deliverable hash: ${deliverable_hash || 'Recorded'}.`,
-            link: buildProjectLink(updated.project_id),
-          });
-        } else if (status === 'in_revision' && freelancerAddress) {
-          await createNotification({
-            recipient_address: freelancerAddress,
-            sender_address: actor,
-            project_id: updated.project_id,
-            type: 'revision_requested',
-            title: 'Revision Requested on Milestone 🔄',
-            message: `A revision was requested for milestone '${updated.title}'. Note: ${revision_note || 'Please review feedback.'}`,
-            link: buildProjectLink(updated.project_id),
-          });
-        } else if (status === 'approved' && freelancerAddress) {
-          await createNotification({
-            recipient_address: freelancerAddress,
-            sender_address: actor,
-            project_id: updated.project_id,
-            type: 'milestone_approved',
-            title: 'Milestone Approved! 💰',
-            message: `Milestone '${updated.title}' for project '${projectTitle}' was approved and funds released!`,
-            link: buildProjectLink(updated.project_id),
-          });
-        }
-      } catch (notifyErr) {
-        logger.error('Error triggering milestone notification:', notifyErr);
+      if (status === 'submitted' && clientAddress) {
+        await dispatchNotification({
+          recipient_address: clientAddress,
+          sender_address: actor,
+          project_id: updated.project_id,
+          type: 'milestone_submitted',
+          title: 'Milestone Submitted for Review',
+          message: `Milestone '${updated.title}' for project '${projectTitle}' was submitted for review. Deliverable hash: ${deliverable_hash || 'Recorded'}.`,
+          link: buildProjectLink(updated.project_id),
+        });
+      } else if (status === 'in_revision' && freelancerAddress) {
+        await dispatchNotification({
+          recipient_address: freelancerAddress,
+          sender_address: actor,
+          project_id: updated.project_id,
+          type: 'revision_requested',
+          title: 'Revision Requested on Milestone 🔄',
+          message: `A revision was requested for milestone '${updated.title}'. Note: ${revision_note || 'Please review feedback.'}`,
+          link: buildProjectLink(updated.project_id),
+        });
+      } else if (status === 'approved' && freelancerAddress) {
+        await dispatchNotification({
+          recipient_address: freelancerAddress,
+          sender_address: actor,
+          project_id: updated.project_id,
+          type: 'milestone_approved',
+          title: 'Milestone Approved! 💰',
+          message: `Milestone '${updated.title}' for project '${projectTitle}' was approved and funds released!`,
+          link: buildProjectLink(updated.project_id),
+        });
       }
     });
 

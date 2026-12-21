@@ -132,6 +132,32 @@ function queryParam(
  */
 export function generateOpenApiSpec(options: { serverUrl?: string } = {}): OpenApiDocument {
   const serverUrl = options.serverUrl || '/';
+  const webAuth = {
+    get: {
+      tags: ['Auth'],
+      summary: 'Issue a Stellar SEP-0010 authentication challenge transaction',
+      parameters: [
+        queryParam('account', 'Stellar Ed25519 public key (G...) to authenticate'),
+        queryParam('address', 'Alias for account query parameter'),
+      ],
+      responses: {
+        '200': jsonResponse('Server-signed SEP-0010 challenge XDR'),
+        '400': errorResponse('Missing or invalid Stellar public key'),
+      },
+    },
+    post: {
+      tags: ['Auth'],
+      summary: 'Verify a client-signed SEP-0010 challenge XDR and establish a session',
+      requestBody: jsonRequestBody('AuthVerifyRequest', 'Signed SEP-0010 challenge XDR and optional registration email'),
+      responses: {
+        '200': jsonResponse('Existing user authenticated; sets HttpOnly JWT cookie and returns token'),
+        '201': jsonResponse('New user registered and authenticated'),
+        '400': errorResponse('Invalid challenge transaction XDR'),
+        '401': errorResponse('Invalid signature or replayed/expired challenge'),
+        '403': jsonResponse('Signature verified; registration email required'),
+      },
+    },
+  };
 
   return {
     openapi: '3.1.0',
@@ -225,35 +251,22 @@ export function generateOpenApiSpec(options: { serverUrl?: string } = {}): OpenA
         },
       },
 
-      '/api/auth/challenge': {
+      '/.well-known/stellar.toml': {
         get: {
           tags: ['Auth'],
-          summary: 'Issue a Stellar SEP-0010 authentication challenge transaction',
-          parameters: [
-            queryParam('account', 'Stellar Ed25519 public key (G...) to authenticate'),
-            queryParam('address', 'Alias for account query parameter'),
-          ],
+          summary: 'Discover the Stellar network, signing key, and web authentication URL',
           responses: {
-            '200': jsonResponse('Server-signed SEP-0010 challenge XDR'),
-            '400': errorResponse('Missing or invalid Stellar public key'),
+            '200': {
+              description: 'SEP-0001 Stellar discovery document',
+              content: { 'text/plain': { schema: { type: 'string' } } },
+            },
           },
         },
       },
 
-      '/api/auth/verify': {
-        post: {
-          tags: ['Auth'],
-          summary: 'Verify a client-signed SEP-0010 challenge XDR and establish a session',
-          requestBody: jsonRequestBody('AuthVerifyRequest', 'Signed SEP-0010 challenge XDR and optional registration email'),
-          responses: {
-            '200': jsonResponse('Existing user authenticated; sets HttpOnly JWT cookie and returns token'),
-            '201': jsonResponse('New user registered and authenticated'),
-            '400': errorResponse('Invalid challenge transaction XDR'),
-            '401': errorResponse('Invalid signature or replayed/expired challenge'),
-            '403': jsonResponse('Signature verified; registration email required'),
-          },
-        },
-      },
+      '/api/auth': webAuth,
+      '/api/auth/challenge': { get: webAuth.get },
+      '/api/auth/verify': { post: webAuth.post },
 
       '/api/auth/me': {
         get: {

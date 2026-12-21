@@ -1,6 +1,21 @@
 import { randomUUID } from 'crypto';
 import { logger } from '../../shared/utils/logger.js';
-import { buildProjectLink, createNotification } from '../notifications/notification.service.js';
+import { buildProjectLink, createNotification, dispatchNotification, getUserNotificationPreferences, type NotificationInterval } from '../notifications/notification.service.js';
+import { milestoneRepository } from '../../shared/repositories/index.js';
+import {
+  distributedLock,
+  DistributedLockManager,
+  type LockLease,
+} from '../../shared/utils/distributedLock.js';
+
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+
+interface ReminderWindow {
+  interval: NotificationInterval;
+  marker: number;
+  maxHoursRemaining: number;
+  buildCopy: (milestoneTitle: string, projectTitle: string) => { title: string; message: string };
+}
 
 /** Ordered from most urgent to earliest so the most urgent eligible enabled window wins. */
 export const TIMELOCK_REMINDER_WINDOWS: ReminderWindow[] = [
@@ -120,6 +135,7 @@ export const checkAndProcessTimelockReminders = async (
           title,
           message,
           link: buildProjectLink(milestone.project_id),
+          interval: selectedWindow.interval,
         });
 
         await milestoneRepository.updateLastReminderDay(

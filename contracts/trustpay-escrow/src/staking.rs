@@ -33,14 +33,14 @@ pub(crate) fn configure_arbiter_staking(
     min_arbiter_stake: i128,
     inactivity_slash_bps: u32,
 ) {
-    let admin: Address = env
-        .storage()
-        .persistent()
-        .get(&DataKey::Admin)
-        .expect("Admin not set");
+    let admin = crate::require_admin(env)
+        .unwrap_or_else(|error| soroban_sdk::panic_with_error!(env, error));
     admin.require_auth();
 
-    assert!(min_arbiter_stake > 0, "Minimum arbiter stake must be positive");
+    assert!(
+        min_arbiter_stake > 0,
+        "Minimum arbiter stake must be positive"
+    );
     assert!(
         inactivity_slash_bps <= SLASH_BPS_DENOMINATOR,
         "Inactivity slash bps cannot exceed 10000"
@@ -78,8 +78,8 @@ pub(crate) fn stake_arbiter(env: &Env, arbiter: Address, amount: i128) {
     arbiter.require_auth();
     assert!(amount > 0, "Stake amount must be positive");
 
-    let config: ArbiterStakingConfig = get_arbiter_staking_config(env)
-        .expect("Arbiter staking not configured");
+    let config: ArbiterStakingConfig =
+        get_arbiter_staking_config(env).expect("Arbiter staking not configured");
 
     let mut bond: ArbiterBond = get_arbiter_info(env, &arbiter).unwrap_or(ArbiterBond {
         staked_amount: 0,
@@ -104,8 +104,10 @@ pub(crate) fn stake_arbiter(env: &Env, arbiter: Address, amount: i128) {
     );
 
     transfer_in_and_verify_delta(env, &config.stake_token, &arbiter, amount);
-    add_locked_liability(env, &config.stake_token, amount);
-    assert_token_solvency(env, &config.stake_token);
+    add_locked_liability(env, &config.stake_token, amount)
+        .unwrap_or_else(|error| soroban_sdk::panic_with_error!(env, error));
+    assert_token_solvency(env, &config.stake_token)
+        .unwrap_or_else(|error| soroban_sdk::panic_with_error!(env, error));
 
     bond.staked_amount = new_staked;
     env.storage()
@@ -123,10 +125,9 @@ pub(crate) fn stake_arbiter(env: &Env, arbiter: Address, amount: i128) {
 pub(crate) fn request_unstake(env: &Env, arbiter: Address) {
     arbiter.require_auth();
 
-    let config: ArbiterStakingConfig = get_arbiter_staking_config(env)
-        .expect("Arbiter staking not configured");
-    let mut bond: ArbiterBond =
-        get_arbiter_info(env, &arbiter).expect("Arbiter bond not found");
+    let config: ArbiterStakingConfig =
+        get_arbiter_staking_config(env).expect("Arbiter staking not configured");
+    let mut bond: ArbiterBond = get_arbiter_info(env, &arbiter).expect("Arbiter bond not found");
 
     assert!(bond.staked_amount > 0, "No staked balance to unstake");
     assert!(
@@ -158,10 +159,9 @@ pub(crate) fn request_unstake(env: &Env, arbiter: Address) {
 pub(crate) fn finalize_unstake(env: &Env, arbiter: Address) -> i128 {
     arbiter.require_auth();
 
-    let config: ArbiterStakingConfig = get_arbiter_staking_config(env)
-        .expect("Arbiter staking not configured");
-    let mut bond: ArbiterBond =
-        get_arbiter_info(env, &arbiter).expect("Arbiter bond not found");
+    let config: ArbiterStakingConfig =
+        get_arbiter_staking_config(env).expect("Arbiter staking not configured");
+    let mut bond: ArbiterBond = get_arbiter_info(env, &arbiter).expect("Arbiter bond not found");
 
     assert!(bond.unstake_unlock_at > 0, "No unstake request pending");
     assert!(
@@ -184,8 +184,10 @@ pub(crate) fn finalize_unstake(env: &Env, arbiter: Address) -> i128 {
 
     let token_client = token::Client::new(env, &config.stake_token);
     token_client.transfer(&env.current_contract_address(), &arbiter, &withdraw_amount);
-    sub_locked_liability(env, &config.stake_token, withdraw_amount);
-    assert_token_solvency(env, &config.stake_token);
+    sub_locked_liability(env, &config.stake_token, withdraw_amount)
+        .unwrap_or_else(|error| soroban_sdk::panic_with_error!(env, error));
+    assert_token_solvency(env, &config.stake_token)
+        .unwrap_or_else(|error| soroban_sdk::panic_with_error!(env, error));
 
     env.events().publish(
         (symbol_short!("arbiter"), symbol_short!("withdrawn")),
@@ -316,8 +318,7 @@ pub(crate) fn on_dispute_timeout_slash(env: &Env, project_id: u64, project: &Pro
             if !voted && bond.staked_amount > 0 {
                 if let Some(ref config) = config_opt {
                     if config.inactivity_slash_bps > 0 {
-                        let slash_amount =
-                            mul_bps(bond.staked_amount, config.inactivity_slash_bps);
+                        let slash_amount = mul_bps(bond.staked_amount, config.inactivity_slash_bps);
                         if slash_amount > 0 {
                             bond.staked_amount = bond
                                 .staked_amount
@@ -328,15 +329,18 @@ pub(crate) fn on_dispute_timeout_slash(env: &Env, project_id: u64, project: &Pro
                                 .checked_add(slash_amount)
                                 .expect("Slashed total overflow");
 
-                            let treasury = treasury_recipient(env);
+                            let treasury = treasury_recipient(env)
+                                .unwrap_or_else(|error| soroban_sdk::panic_with_error!(env, error));
                             let token_client = token::Client::new(env, &config.stake_token);
                             token_client.transfer(
                                 &env.current_contract_address(),
                                 &treasury,
                                 &slash_amount,
                             );
-                            sub_locked_liability(env, &config.stake_token, slash_amount);
-                            assert_token_solvency(env, &config.stake_token);
+                            sub_locked_liability(env, &config.stake_token, slash_amount)
+                                .unwrap_or_else(|error| soroban_sdk::panic_with_error!(env, error));
+                            assert_token_solvency(env, &config.stake_token)
+                                .unwrap_or_else(|error| soroban_sdk::panic_with_error!(env, error));
 
                             if bond.staked_amount < config.min_arbiter_stake {
                                 remove_from_approved_arbiters(env, &arbiter);
@@ -366,31 +370,29 @@ fn mul_bps(amount: i128, bps: u32) -> i128 {
     assert!(amount >= 0, "Amount cannot be negative");
     let bps_i128 = bps as i128;
     let denom = SLASH_BPS_DENOMINATOR as i128;
-    let whole = (amount / denom).checked_mul(bps_i128).expect("Slash overflow");
-    let rem = ((amount % denom).checked_mul(bps_i128).expect("Slash overflow")) / denom;
+    let whole = (amount / denom)
+        .checked_mul(bps_i128)
+        .expect("Slash overflow");
+    let rem = ((amount % denom)
+        .checked_mul(bps_i128)
+        .expect("Slash overflow"))
+        / denom;
     whole.checked_add(rem).expect("Slash overflow")
 }
 
 fn add_to_approved_arbiters(env: &Env, arbiter: &Address) {
-    let mut list: Vec<Address> = env
-        .storage()
-        .persistent()
-        .get(&DataKey::ApprovedArbiters)
-        .unwrap_or_else(|| Vec::new(env));
+    let mut list: Vec<Address> = crate::TrustPayEscrow::get_approved_arbiters(env.clone());
     if !contains_address(&list, arbiter) {
         list.push_back(arbiter.clone());
         env.storage()
-            .persistent()
+            .instance()
             .set(&DataKey::ApprovedArbiters, &list);
+        crate::extend_instance_ttl(env);
     }
 }
 
 fn remove_from_approved_arbiters(env: &Env, arbiter: &Address) {
-    let list: Vec<Address> = env
-        .storage()
-        .persistent()
-        .get(&DataKey::ApprovedArbiters)
-        .unwrap_or_else(|| Vec::new(env));
+    let list: Vec<Address> = crate::TrustPayEscrow::get_approved_arbiters(env.clone());
     let mut new_list = Vec::new(env);
     for existing in list.iter() {
         if existing != *arbiter {
@@ -398,6 +400,7 @@ fn remove_from_approved_arbiters(env: &Env, arbiter: &Address) {
         }
     }
     env.storage()
-        .persistent()
+        .instance()
         .set(&DataKey::ApprovedArbiters, &new_list);
+    crate::extend_instance_ttl(env);
 }

@@ -2498,3 +2498,125 @@ fn test_atomic_mutual_cancel_requires_both_parties_and_exact_split() {
 }
 
 
+
+#[test]
+fn test_milestone_input_validation_returns_contract_errors() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract = env.register(TrustPayEscrow, ());
+    let escrow = TrustPayEscrowClient::new(&env, &contract);
+    let client = Address::generate(&env);
+    let freelancer = Some(Address::generate(&env));
+    let arbiter = Address::generate(&env);
+    let token = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
+    token::StellarAssetClient::new(&env, &token).mint(&client, &100);
+
+    assert_eq!(
+        escrow.try_create_project(&client, &freelancer, &arbiter, &token, &Vec::new(&env), &false),
+        Err(Ok(EscrowError::InvalidTotalAmount))
+    );
+    let amounts = soroban_sdk::vec![&env, 100];
+    let project = escrow.create_project(&client, &freelancer, &arbiter, &token, &amounts, &false);
+    escrow.set_sequential_mode(&project, &true);
+    let deliverable = String::from_str(&env, "ipfs://milestone");
+    let errors = [
+        escrow.try_set_milestone_revision_limit(&project, &99, &2),
+        escrow.try_submit_milestone(&project, &99, &deliverable),
+        escrow.try_request_revision(&project, &99),
+        escrow.try_approve_milestone(&project, &99, &None),
+        escrow.try_auto_release_milestone(&project, &99, &None),
+    ];
+    for result in errors {
+        assert_eq!(result, Err(Ok(EscrowError::MilestoneNotFound)));
+    }
+
+    assert_eq!(
+        escrow.try_set_milestone_revision_limit(&project, &0, &11),
+        Err(Ok(EscrowError::InvalidRevisionLimit))
+    );
+    escrow.set_milestone_revision_limit(&project, &0, &10);
+    assert_eq!(escrow.get_project(&project).milestones.get(0).unwrap().revisions_remaining, 10);
+}
+
+#[test]
+fn test_agreed_quote_binds_both_authorizations_to_the_award() {
+    use soroban_sdk::testutils::{MockAuth, MockAuthInvoke};
+    use soroban_sdk::IntoVal;
+
+    let env = Env::default();
+    let contract = env.register(TrustPayEscrow, ());
+    let escrow = TrustPayEscrowClient::new(&env, &contract);
+    let client = Address::generate(&env);
+    let freelancer = Address::generate(&env);
+    let arbiter = Address::generate(&env);
+    let token = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
+    env.mock_all_auths();
+    token::StellarAssetClient::new(&env, &token).mint(&client, &500);
+    let balances = token::Client::new(&env, &token);
+
+    let amounts = soroban_sdk::vec![&env, 100_i128, 200];
+    let revisions = soroban_sdk::vec![&env, 0_u32, 10];
+    let expires = 1_000_u64;
+    let invoke = |amounts: &Vec<i128>| MockAuthInvoke {
+        contract: &contract,
+        fn_name: "lock_escrow_agreed",
+        args: (client.clone(), freelancer.clone(), arbiter.clone(), token.clone(), amounts.clone(), revisions.clone(), false, expires)
+            .into_val(&env),
+        sub_invokes: &[],
+    };
+    let transfer = MockAuthInvoke {
+        contract: &token,
+        fn_name: "transfer",
+        args: (&client, &contract, 300_i128).into_val(&env),
+        sub_invokes: &[],
+    };
+    let client_invoke = MockAuthInvoke {
+        sub_invokes: &[transfer],
+        ..invoke(&amounts)
+    };
+    let freelancer_invoke = invoke(&amounts);
+    let approvals = [
+        MockAuth { address: &client, invoke: &client_invoke },
+        MockAuth { address: &freelancer, invoke: &freelancer_invoke },
+    ];
+
+    env.ledger().with_mut(|ledger| ledger.timestamp = expires + 1);
+    let expired = escrow.mock_auths(&approvals).try_lock_escrow_agreed(
+        &client, &freelancer, &arbiter, &token, &amounts, &revisions, &false, &expires,
+    );
+    assert_eq!(expired, Err(Ok(QuoteError::QuoteExpired.into())));
+
+    env.ledger().with_mut(|ledger| ledger.timestamp = expires);
+    let altered_amounts = soroban_sdk::vec![&env, 150_i128, 150];
+    let updated_client_invoke = invoke(&altered_amounts);
+    let altered_approvals = [
+        MockAuth { address: &client, invoke: &updated_client_invoke },
+        approvals[1].clone(),
+    ];
+    let different_terms = escrow.mock_auths(&altered_approvals).try_lock_escrow_agreed(
+        &client, &freelancer, &arbiter, &token, &altered_amounts, &revisions, &false, &expires,
+    );
+    assert!(different_terms.is_err(), "{different_terms:?}");
+    assert_eq!(balances.balance(&contract), 0);
+    assert_eq!(balances.balance(&client), 500);
+
+    let project_id = escrow.mock_auths(&approvals).lock_escrow_agreed(
+        &client, &freelancer, &arbiter, &token, &amounts, &revisions, &false, &expires,
+    );
+    let project = escrow.get_project(&project_id);
+    assert_eq!(project_id, 1);
+    assert_eq!(project.freelancer, Some(freelancer));
+    assert_eq!(project.arbiter, arbiter);
+    assert_eq!(project.token, token);
+    assert_eq!(project.total_amount, 300);
+    for (index, milestone) in project.milestones.iter().enumerate() {
+        assert_eq!(Some(milestone.amount), amounts.get(index as u32));
+        assert_eq!(Some(milestone.revisions_remaining), revisions.get(index as u32));
+    }
+    assert_eq!(balances.balance(&contract), 300);
+    assert_eq!(balances.balance(&client), 200);
+}

@@ -13,6 +13,46 @@ describe('Stellar SEP-0010 Cryptographic Web Authentication', () => {
   const clientKeypair = Keypair.random();
   const clientAddress = clientKeypair.publicKey();
 
+  it('publishes the active signing key and a usable web-auth endpoint in stellar.toml', async () => {
+    const origin = 'https://wallet.example';
+    const discovery = await request(app)
+      .get('/.well-known/stellar.toml')
+      .set('Origin', origin)
+      .expect(200)
+      .expect('Content-Type', /^text\/plain/)
+      .expect('Access-Control-Allow-Origin', '*');
+
+    const challenge = await request(app)
+      .get('/api/auth/challenge')
+      .query({ account: clientAddress })
+      .expect(200);
+    const endpoint = new URL(`https://${env.stellarHomeDomain}/api/auth`);
+    expect(discovery.text).toBe([
+      `NETWORK_PASSPHRASE = ${JSON.stringify(env.stellarNetworkPassphrase)}`,
+      `SIGNING_KEY = "${challenge.body.server_public_key}"`,
+      `WEB_AUTH_ENDPOINT = "${endpoint.href}"`,
+      '',
+    ].join('\n'));
+    expect(discovery.headers['access-control-allow-credentials']).toBeUndefined();
+
+    await request(app)
+      .options(endpoint.pathname)
+      .set('Origin', origin)
+      .set('Access-Control-Request-Method', 'POST')
+      .set('Access-Control-Request-Headers', 'content-type')
+      .expect(204)
+      .expect('Access-Control-Allow-Origin', '*');
+
+    const advertisedChallenge = await request(app)
+      .get(endpoint.pathname)
+      .query({ account: clientAddress })
+      .set('Origin', origin)
+      .expect(200)
+      .expect('Access-Control-Allow-Origin', '*');
+    expect(advertisedChallenge.body.server_public_key).toBe(challenge.body.server_public_key);
+    expect(advertisedChallenge.body.network_passphrase).toBe(env.stellarNetworkPassphrase);
+  });
+
   describe('GET /api/auth/challenge', () => {
     it('returns 400 if account parameter is missing', async () => {
       const res = await request(app).get('/api/auth/challenge');

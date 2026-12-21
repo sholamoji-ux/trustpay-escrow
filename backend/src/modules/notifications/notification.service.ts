@@ -157,46 +157,41 @@ export function buildProjectLink(projectId: string): string {
   return `/projects/${projectId}`;
 }
 
-export function buildProjectLink(projectId: string): string {
-  return `/projects/${projectId}`;
-}
+export async function dispatchNotification(input: CreateNotificationInput) {
+  if (!input.recipient_address || !input.title || !input.message) {
+    logger.warn('Skipping notification creation: missing required fields');
+    return null;
+  }
 
-export async function createNotification(input: CreateNotificationInput) {
-  try {
-    if (!input.recipient_address || !input.title || !input.message) {
-      logger.warn('Skipping notification creation: missing required fields', input);
-      return null;
-    }
-
-    const recipientAddress = canonicalAddress(input.recipient_address);
-    const senderAddress = input.sender_address ? canonicalAddress(input.sender_address) : null;
-
-    const { data, error } = await supabase
-      .from('notifications')
-      .insert([
-        {
-          recipient_address: recipientAddress,
-          sender_address: senderAddress,
-          project_id: input.project_id || null,
-          type: input.type,
-          title: input.title,
-          message: input.message,
-          link: input.link || null,
-          is_read: false,
-        },
-      ])
-      .select('*')
-      .single();
+  const recipientAddress = canonicalAddress(input.recipient_address);
+  const senderAddress = input.sender_address ? canonicalAddress(input.sender_address) : null;
+  const prefs = await getUserNotificationPreferences(recipientAddress);
 
   if (input.interval && !prefs.intervals[input.interval]) return null;
 
-    logger.info(`Notification created successfully for recipient ${recipientAddress}: ${input.title}`);
+  let createdNotification = null;
+  if (prefs.channels.in_app) {
+    const { data, error } = await supabase
+      .from('notifications')
+      .insert([{
+        recipient_address: recipientAddress,
+        sender_address: senderAddress,
+        project_id: input.project_id || null,
+        type: input.type,
+        title: input.title,
+        message: input.message,
+        link: input.link || null,
+        is_read: false,
+      }])
+      .select('*')
+      .single();
 
-    // Push notification in real time to connected SSE clients for this user
+    if (error) throw error;
+    createdNotification = data;
     try {
       realtimeService.broadcastToUser(recipientAddress, 'notification', data);
-    } catch (sseErr) {
-      logger.warn('Failed to broadcast notification via SSE:', sseErr);
+    } catch (error) {
+      logger.warn('Failed to broadcast notification via SSE:', error);
     }
   }
 

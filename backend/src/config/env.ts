@@ -26,12 +26,21 @@ export function parseCorsOrigins(raw?: string): string[] {
   return origins;
 }
 
+function parseDbPoolMax(raw = '10'): number {
+  const max = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(max) || max < 1) {
+    throw new Error('DB_POOL_MAX must be a positive integer');
+  }
+  return max;
+}
+
 interface Config {
   port: number;
   nodeEnv: string;
   supabaseUrl: string;
   supabaseServiceKey: string;
   databaseUrl: string;
+  dbPoolMax: number;
   directUrl: string;
   redisUrl: string;
   redisEnabled: boolean;
@@ -57,7 +66,8 @@ export const env: Config = {
   nodeEnv: process.env.NODE_ENV || 'development',
   supabaseUrl: process.env.SUPABASE_URL || 'https://placeholder.supabase.co',
   supabaseServiceKey: process.env.SUPABASE_SERVICE_KEY || 'placeholder_service_key',
-  databaseUrl: process.env.DATABASE_URL || '',
+  databaseUrl: process.env.DATABASE_URL?.trim() || '',
+  dbPoolMax: parseDbPoolMax(process.env.DB_POOL_MAX),
   directUrl: process.env.DIRECT_URL || process.env.DATABASE_URL || '',
   redisUrl: process.env.REDIS_URL || '',
   redisEnabled: process.env.REDIS_ENABLED === 'true' || Boolean(process.env.REDIS_URL),
@@ -104,7 +114,7 @@ export function validateEnv(source: NodeJS.ProcessEnv = process.env): void {
 
   const supabaseUrl = source.SUPABASE_URL || '';
   const supabaseServiceKey = source.SUPABASE_SERVICE_KEY || '';
-  const databaseUrl = source.DATABASE_URL || '';
+  const databaseUrl = source.DATABASE_URL?.trim() || '';
   if (!supabaseUrl || supabaseUrl.includes('placeholder')) {
     errors.push('SUPABASE_URL must be configured without placeholder values in production');
   }

@@ -65,6 +65,7 @@ export const getChallenge = async (req: Request, res: Response) => {
 
     return res.status(200).json({
       transaction: challengeXdr,
+      network_passphrase: networkPassphrase,
       network: networkPassphrase.includes('Test') ? 'TESTNET' : 'PUBLIC',
       server_public_key: serverKeypair.publicKey(),
       expires_in: timeout,

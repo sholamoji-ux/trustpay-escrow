@@ -11,6 +11,7 @@ import { csrfProtection } from './shared/middleware/csrf.js';
 import { AppError } from './shared/utils/errors.js';
 import analyticsRouter from './modules/analytics/analytics.routes.js';
 import authRouter from './modules/auth/auth.routes.js';
+import { serveStellarToml } from './modules/auth/stellarToml.routes.js';
 import projectsRouter from './modules/projects/project.routes.js';
 import milestonesRouter from './modules/milestones/milestone.routes.js';
 import usersRouter from './modules/users/user.routes.js';
@@ -20,7 +21,11 @@ import messageRouter from './modules/messages/message.router.js';
 import disputesRouter from './modules/disputes/dispute.routes.js';
 import blendRouter from './modules/blend/blend.routes.js';
 import { redisCache } from './config/redis.js';
+import { prisma } from './config/prisma.js';
 import { env } from './config/env.js';
+import { defaultIndexer } from './services/indexer.service.js';
+import { realtimeService } from './services/realtime.service.js';
+import { getOpenApiSpec, renderApiDocsHtml } from './docs/openapi.js';
 
 export const app = express();
 app.set('trust proxy', 1);
@@ -58,10 +63,18 @@ const MORGAN_REDACTED_COMBINED =
   ':remote-addr - :remote-user [:date[clf]] ":method :redacted-url HTTP/:http-version" :status :res[content-length] ":referrer" ":user-agent"';
 
 app.use(correlationMiddleware);
-app.use(cors(corsOptions));
 app.use(cookieParser());
 app.use(morgan(MORGAN_REDACTED_COMBINED, { stream }));
 app.use(helmet());
+
+app.use('/.well-known/stellar.toml', helmet.crossOriginResourcePolicy({ policy: 'cross-origin' }));
+const stellarTomlCors = cors({ origin: '*', methods: ['GET'] });
+app.options('/.well-known/stellar.toml', stellarTomlCors);
+app.get('/.well-known/stellar.toml', stellarTomlCors, serveStellarToml);
+app.use(cors((req, callback) => {
+  const authPath = /^\/api\/auth\/?$/i.test(req.path);
+  callback(null, authPath ? { origin: '*', methods: ['GET', 'POST'] } : corsOptions);
+}));
 
 const limiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -81,18 +94,41 @@ const authLimiter = rateLimit({
 app.use(limiter);
 app.use(express.json({ limit: env.maxJsonBodySize }));
 app.use(express.urlencoded({ limit: env.maxJsonBodySize, extended: true }));
+app.use(csrfProtection);
+
+// OpenAPI 3.1 Specification & Non-Production Interactive Docs (#482)
+app.get('/api/openapi.json', (_req, res) => {
+  res.json(getOpenApiSpec());
+});
+
+if (env.nodeEnv !== 'production') {
+  app.get('/api/docs', (_req, res) => {
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; img-src 'self' data: https:; font-src 'self' data: https://cdn.jsdelivr.net https://fonts.gstatic.com; connect-src 'self'"
+    );
+    res.type('text/html').send(renderApiDocsHtml('/api/openapi.json'));
+  });
+}
 
 // Feature Domain Module Routes
-app.use('/api/analytics', analyticsRouter);
-app.use('/api/auth', authLimiter, authRouter);
-app.use('/api/projects', projectsRouter);
-app.use('/api/milestones', milestonesRouter);
-app.use('/api/users', usersRouter);
-app.use('/api/proposals', proposalsRouter);
-app.use('/api/notifications', notificationsRouter);
-app.use('/api/disputes', disputesRouter);
-app.use('/api/blend', blendRouter);
-app.use('/api', messageRouter);
+export const apiRouters = [
+  ['/api/analytics', analyticsRouter],
+  ['/api/auth', authRouter],
+  ['/api/projects', projectsRouter],
+  ['/api/milestones', milestonesRouter],
+  ['/api/users', usersRouter],
+  ['/api/proposals', proposalsRouter],
+  ['/api/notifications', notificationsRouter],
+  ['/api/disputes', disputesRouter],
+  ['/api/blend', blendRouter],
+  ['/api', messageRouter],
+] as const;
+
+for (const [path, router] of apiRouters) {
+  if (path === '/api/auth') app.use(path, authLimiter, router);
+  else app.use(path, router);
+}
 
 // Health Check Endpoint (fast liveness)
 app.get('/health', (_req, res) => {

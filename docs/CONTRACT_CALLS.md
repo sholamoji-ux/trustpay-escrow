@@ -145,6 +145,28 @@ Cancels an unassigned escrow project and returns 100% of deposited escrow funds 
 
 ---
 
+### Negotiated awards with `lock_escrow_agreed`
+
+Both the client and freelancer authorize the same Soroban invocation, including the token, arbiter, milestone amounts, revision limits, yield flag, and quote expiration. The contract locks the total from the client and assigns the freelancer in that transaction.
+
+```rust
+pub fn lock_escrow_agreed(
+    env: Env,
+    client: Address,
+    freelancer: Address,
+    arbiter: Address,
+    token: Address,
+    milestone_amounts: Vec<i128>,
+    revision_limits: Vec<u32>,
+    yield_enabled: bool,
+    quote_expiry: u64,
+) -> Result<u64, soroban_sdk::Error>
+```
+
+Use a Unix timestamp in seconds for `quote_expiry`. The ledger timestamp may equal the expiry. Supply one revision limit per milestone in the same order, each between 0 and 10.
+
+---
+
 ### 2. `submit_milestone`
 Called by the freelancer upon completing deliverables for a specific milestone. Stores cryptographic proof of work (IPFS CID or SHA-256 hash).
 

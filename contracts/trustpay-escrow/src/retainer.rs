@@ -46,7 +46,9 @@ fn save(env: &Env, project_id: u64, project: &Project, schedule: &RetainerSchedu
 }
 
 pub(crate) fn get_retainer(env: &Env, project_id: u64) -> Option<RetainerSchedule> {
-    env.storage().persistent().get(&DataKey::Retainer(project_id))
+    env.storage()
+        .persistent()
+        .get(&DataKey::Retainer(project_id))
 }
 
 pub(crate) fn create_retainer(
@@ -70,8 +72,10 @@ pub(crate) fn create_retainer(
 
     let token_client = token::Client::new(env, &token);
     token_client.transfer(&client, &env.current_contract_address(), &total_amount);
-    add_locked_liability(env, &token, total_amount);
-    assert_token_solvency(env, &token);
+    add_locked_liability(env, &token, total_amount)
+        .unwrap_or_else(|error| soroban_sdk::panic_with_error!(env, error));
+    assert_token_solvency(env, &token)
+        .unwrap_or_else(|error| soroban_sdk::panic_with_error!(env, error));
 
     let mut arbiters = Vec::new(env);
     arbiters.push_back(arbiter.clone());
@@ -104,15 +108,9 @@ pub(crate) fn create_retainer(
         claimed_epochs: 0,
     };
 
-    let count: u64 = env
-        .storage()
-        .persistent()
-        .get(&DataKey::ProjectCount)
-        .unwrap_or(0);
-    let project_id = count.checked_add(1).expect("Project ID overflow");
-    env.storage()
-        .persistent()
-        .set(&DataKey::ProjectCount, &project_id);
+    let project_id = crate::next_project_id(env)
+        .unwrap_or_else(|error| soroban_sdk::panic_with_error!(env, error));
+    crate::extend_instance_ttl(env);
     save(env, project_id, &project, &schedule);
 
     env.events().publish(
@@ -125,7 +123,10 @@ pub(crate) fn create_retainer(
 pub(crate) fn fund_retainer_epochs(env: &Env, project_id: u64, additional_epochs: u32) {
     let (mut project, mut schedule) = load(env, project_id);
     project.client.require_auth();
-    assert!(project.state == ProjectState::Active, "Project is not active");
+    assert!(
+        project.state == ProjectState::Active,
+        "Project is not active"
+    );
     assert!(additional_epochs > 0, "Additional epochs must be positive");
 
     let extra = schedule
@@ -134,10 +135,15 @@ pub(crate) fn fund_retainer_epochs(env: &Env, project_id: u64, additional_epochs
         .expect("Top-up overflow");
     let token_client = token::Client::new(env, &project.token);
     token_client.transfer(&project.client, &env.current_contract_address(), &extra);
-    add_locked_liability(env, &project.token, extra);
-    assert_token_solvency(env, &project.token);
+    add_locked_liability(env, &project.token, extra)
+        .unwrap_or_else(|error| soroban_sdk::panic_with_error!(env, error));
+    assert_token_solvency(env, &project.token)
+        .unwrap_or_else(|error| soroban_sdk::panic_with_error!(env, error));
 
-    project.total_amount = project.total_amount.checked_add(extra).expect("Total overflow");
+    project.total_amount = project
+        .total_amount
+        .checked_add(extra)
+        .expect("Total overflow");
     project.remaining_amount = project
         .remaining_amount
         .checked_add(extra)
@@ -162,21 +168,27 @@ pub(crate) fn fund_retainer_epochs(env: &Env, project_id: u64, additional_epochs
 /// Frozen while the project is disputed.
 pub(crate) fn claim_retainer_epoch(env: &Env, project_id: u64) -> i128 {
     let (mut project, mut schedule) = load(env, project_id);
-    assert!(project.state == ProjectState::Active, "Project is not active");
-    let freelancer = project.freelancer.clone().expect("Freelancer not assigned yet");
+    assert!(
+        project.state == ProjectState::Active,
+        "Project is not active"
+    );
+    let freelancer = project
+        .freelancer
+        .clone()
+        .expect("Freelancer not assigned yet");
     freelancer.require_auth();
 
-    let elapsed = env
-        .ledger()
-        .timestamp()
-        .saturating_sub(schedule.started_at)
-        / schedule.epoch_duration_secs;
+    let elapsed =
+        env.ledger().timestamp().saturating_sub(schedule.started_at) / schedule.epoch_duration_secs;
     let unlocked: u32 = if elapsed > schedule.funded_epochs as u64 {
         schedule.funded_epochs
     } else {
         elapsed as u32
     };
-    assert!(unlocked > schedule.claimed_epochs, "No epochs available to claim");
+    assert!(
+        unlocked > schedule.claimed_epochs,
+        "No epochs available to claim"
+    );
     let claimable = unlocked - schedule.claimed_epochs;
     let payout = schedule
         .rate_per_epoch
@@ -189,11 +201,13 @@ pub(crate) fn claim_retainer_epoch(env: &Env, project_id: u64) -> i128 {
         .checked_sub(payout)
         .expect("Underflow");
     save(env, project_id, &project, &schedule);
-    sub_locked_liability(env, &project.token, payout);
+    sub_locked_liability(env, &project.token, payout)
+        .unwrap_or_else(|error| soroban_sdk::panic_with_error!(env, error));
 
     let token_client = token::Client::new(env, &project.token);
     token_client.transfer(&env.current_contract_address(), &freelancer, &payout);
-    assert_token_solvency(env, &project.token);
+    assert_token_solvency(env, &project.token)
+        .unwrap_or_else(|error| soroban_sdk::panic_with_error!(env, error));
 
     env.events().publish(
         (symbol_short!("retainer"), symbol_short!("claimed")),
@@ -207,8 +221,14 @@ pub(crate) fn claim_retainer_epoch(env: &Env, project_id: u64) -> i128 {
 pub(crate) fn terminate_retainer(env: &Env, project_id: u64) -> (i128, i128) {
     let (mut project, mut schedule) = load(env, project_id);
     project.client.require_auth();
-    assert!(project.state == ProjectState::Active, "Project is not active");
-    let freelancer = project.freelancer.clone().expect("Freelancer not assigned yet");
+    assert!(
+        project.state == ProjectState::Active,
+        "Project is not active"
+    );
+    let freelancer = project
+        .freelancer
+        .clone()
+        .expect("Freelancer not assigned yet");
 
     let funded_secs = (schedule.funded_epochs as u64)
         .checked_mul(schedule.epoch_duration_secs)
@@ -241,7 +261,8 @@ pub(crate) fn terminate_retainer(env: &Env, project_id: u64) -> (i128, i128) {
     project.state = ProjectState::Completed;
     schedule.claimed_epochs = schedule.funded_epochs;
     save(env, project_id, &project, &schedule);
-    sub_locked_liability(env, &project.token, settled);
+    sub_locked_liability(env, &project.token, settled)
+        .unwrap_or_else(|error| soroban_sdk::panic_with_error!(env, error));
 
     let token_client = token::Client::new(env, &project.token);
     if to_freelancer > 0 {
@@ -250,7 +271,8 @@ pub(crate) fn terminate_retainer(env: &Env, project_id: u64) -> (i128, i128) {
     if to_client > 0 {
         token_client.transfer(&env.current_contract_address(), &project.client, &to_client);
     }
-    assert_token_solvency(env, &project.token);
+    assert_token_solvency(env, &project.token)
+        .unwrap_or_else(|error| soroban_sdk::panic_with_error!(env, error));
 
     env.events().publish(
         (symbol_short!("retainer"), symbol_short!("ended")),

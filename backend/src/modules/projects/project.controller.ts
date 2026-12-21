@@ -8,8 +8,101 @@ import {
   normalizeStellarAddress,
   PROJECT_STATUSES,
   projectSchema,
+  ProjectStatus,
+  updateProjectSchema,
 } from '../../shared/utils/validators.js';
 import { AuthenticatedRequest } from '../../shared/middleware/auth.js';
+
+import {
+  auditDenied,
+  getProjectParticipants,
+  getProjectRoles,
+  isPlatformArbiter,
+  ProjectRole,
+  sameAddress,
+} from '../../shared/utils/projectAccess.js';
+import { verifyOnChainProjectBinding } from '../../services/sorobanVerifier.service.js';
+
+import { sendServerError } from '../../shared/utils/errors.js';
+import { projectRepository } from '../../shared/repositories/index.js';
+
+const IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60;
+const projectIdempotencyMemory = new Map<string, { projectId: string; expiresAt: number }>();
+
+export function clearProjectIdempotencyStore(): void {
+  projectIdempotencyMemory.clear();
+}
+
+async function getIdempotentProjectId(scopedKey: string): Promise<string | null> {
+  if (redisCache.isReady()) {
+    const cached = await redisCache.get(`idempotency:project:${scopedKey}`);
+    if (cached) return cached;
+  }
+  const entry = projectIdempotencyMemory.get(scopedKey);
+  if (entry && entry.expiresAt > Date.now()) {
+    return entry.projectId;
+  }
+  if (entry) projectIdempotencyMemory.delete(scopedKey);
+  return null;
+}
+
+async function saveIdempotentProjectId(scopedKey: string, projectId: string): Promise<void> {
+  projectIdempotencyMemory.set(scopedKey, {
+    projectId,
+    expiresAt: Date.now() + IDEMPOTENCY_TTL_SECONDS * 1000,
+  });
+  if (redisCache.isReady()) {
+    await redisCache.set(`idempotency:project:${scopedKey}`, projectId, IDEMPOTENCY_TTL_SECONDS);
+  }
+}
+
+async function findExistingProjectByOnchainBinding(
+  contractId: string | null | undefined,
+  projectIdOnchain: number | string | bigint,
+  excludeProjectId?: string
+): Promise<any | null> {
+  const { data: candidates, error } = await supabase
+    .from('projects')
+    .select('*')
+    .eq('project_id_onchain', projectIdOnchain);
+
+  if (error || !Array.isArray(candidates) || candidates.length === 0) {
+    return null;
+  }
+
+  const targetOnchain = String(projectIdOnchain);
+  const effectiveContract = contractId || env.escrowContractId;
+
+  return (
+    candidates.find((row: any) => {
+      if (excludeProjectId && row.id === excludeProjectId) return false;
+      if (String(row.project_id_onchain) !== targetOnchain) return false;
+      const rowContract = row.contract_id || env.escrowContractId;
+      return rowContract === effectiveContract;
+    }) || null
+  );
+}
+
+async function loadEnrichedProjectResponse(project: any, clientAddress: string, freelancerAddress?: string | null) {
+  const { data: createdMilestones } = await supabase
+    .from('milestones')
+    .select('*')
+    .eq('project_id', project.id);
+
+  const { data: createdFiles } = await supabase
+    .from('project_files')
+    .select('*')
+    .eq('project_id', project.id);
+
+  return {
+    ...project,
+    client_address: clientAddress,
+    freelancer_address: freelancerAddress ?? null,
+    milestones: createdMilestones || [],
+    files: createdFiles || [],
+    attachments: (createdFiles || []).map((f: any) => f.file_url || f.file_name),
+  };
+}
 
 const getUserByAddress = async (address?: string) => {
   if (!address) return null;
@@ -357,8 +450,6 @@ export const createProject = async (req: Request, res: Response): Promise<any> =
     if (freelancer_address && sameAddress(freelancer_address, clientAddress)) {
       return res.status(400).json({ error: 'client_address and freelancer_address must be different wallets' });
     }
-    const clientAddress = sessionAddress;
-
     // Resolve users atomically. There is deliberately no fallback: if a row
     // cannot be resolved the request fails instead of assigning the project
     // to an unrelated user (#342).
@@ -527,15 +618,8 @@ export const createProject = async (req: Request, res: Response): Promise<any> =
       }
     }
 
-    const { data: createdMilestones } = await supabase
-      .from('milestones')
-      .select('*')
-      .eq('project_id', newProject.id);
-
-    const { data: createdFiles } = await supabase
-      .from('project_files')
-      .select('*')
-      .eq('project_id', newProject.id);
+    const enrichedProject = await loadEnrichedProjectResponse(newProject, clientAddress, freelancer_address);
+    if (scopedIdempotencyKey) await saveIdempotentProjectId(scopedIdempotencyKey, newProject.id);
 
     return res.status(201).json({
       message: 'Project created successfully',

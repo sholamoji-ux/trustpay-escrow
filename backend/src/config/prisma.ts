@@ -4,34 +4,50 @@ import pg from 'pg';
 import { logger } from '../shared/utils/logger.js';
 import { env } from './env.js';
 
-const connectionString =
-  env.databaseUrl || 'postgresql://postgres:postgres@localhost:5432/postgres';
+interface PrismaState {
+  prisma: PrismaClient;
+  pool?: pg.Pool;
+  shutdown?: Promise<void>;
+}
 
-const pool = new pg.Pool({ connectionString });
-const adapter = new PrismaPg(pool);
+function createPrismaState(): PrismaState {
+  const pool = env.databaseUrl
+    ? new pg.Pool({
+        connectionString: env.databaseUrl,
+        max: env.dbPoolMax,
+        idleTimeoutMillis: 30_000,
+        connectionTimeoutMillis: 5_000,
+        query_timeout: 30_000,
+        ssl: env.nodeEnv === 'production' ? true : undefined,
+      })
+    : undefined;
 
-// Prevent multiple PrismaClient instances during dev reload
-const globalForPrisma = globalThis as unknown as { prisma?: PrismaClient };
-
-export const prisma =
-  globalForPrisma.prisma ??
-  new PrismaClient({
-    adapter,
+  pool?.on('error', (error) => logger.error('Unexpected error on idle PostgreSQL client:', error));
+  const prisma = new PrismaClient({
+    adapter: pool
+      ? new PrismaPg(pool)
+      : {
+          provider: 'postgres',
+          adapterName: '@prisma/adapter-pg',
+          async connect() {
+            throw new Error('DATABASE_URL must be configured before accessing PostgreSQL');
+          },
+        },
     log: env.nodeEnv === 'development' ? ['warn', 'error'] : ['error'],
   });
 
-if (env.nodeEnv !== 'production') {
-  globalForPrisma.prisma = prisma;
+  return { prisma, pool };
 }
 
-/**
- * Health check helper to verify database connectivity via Prisma
- */
+const globalForPrisma = globalThis as typeof globalThis & { trustPayPrisma?: PrismaState };
+const state = (globalForPrisma.trustPayPrisma ??= createPrismaState());
+
+export const { prisma } = state;
+
 export async function checkPrismaConnection(): Promise<boolean> {
+  if (!state.pool) return false;
+
   try {
-    if (!env.databaseUrl) {
-      return false;
-    }
     await prisma.$queryRaw`SELECT 1`;
     return true;
   } catch (error) {
@@ -40,17 +56,19 @@ export async function checkPrismaConnection(): Promise<boolean> {
   }
 }
 
-/**
- * Graceful shutdown helper
- */
-export async function disconnectPrisma(): Promise<void> {
-  try {
-    await prisma.$disconnect();
-    await pool.end();
-    logger.info('Prisma client and connection pool disconnected successfully.');
-  } catch (error) {
-    logger.error('Error disconnecting Prisma client:', error);
-  }
+export function disconnectPrisma(): Promise<void> {
+  return (state.shutdown ??= (async () => {
+    try {
+      try {
+        await prisma.$disconnect();
+      } finally {
+        await state.pool?.end();
+      }
+      logger.info('Prisma client and connection pool disconnected successfully.');
+    } catch (error) {
+      logger.error('Error disconnecting Prisma client:', error);
+    }
+  })());
 }
 
 export default prisma;
