@@ -94,11 +94,13 @@ pub(crate) fn create_retainer(
         principal_blend: 0,
         accrued_yield: 0,
         arbiters,
+        arbiter_threshold: 1,
         dispute_raised_at: 0,
         use_global_arbiter_pool: false,
         sequential_milestones: false,
         deadline: None,
         recipients: None,
+        blend_invested: false,
     };
     let schedule = RetainerSchedule {
         rate_per_epoch,

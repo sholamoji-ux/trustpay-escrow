@@ -898,11 +898,13 @@ export async function resolveDisputeOnChain(params: {
 }
 
 /**
- * Executes a 2-of-N multi-signature dispute resolution on-chain with two distinct arbiter signatures.
+ * Executes an M-of-N multi-signature dispute resolution on-chain with the
+ * required number of distinct arbiter signatures.
  */
 export async function resolveDisputeMultisigOnChain(params: {
   arbiter1Address: string;
   arbiter2Address: string;
+  signerAddresses?: string[];
   projectIdOnChain: number | bigint | string;
   clientAmount: number;
   freelancerAmount: number;
@@ -913,6 +915,7 @@ export async function resolveDisputeMultisigOnChain(params: {
   const {
     arbiter1Address,
     arbiter2Address,
+    signerAddresses,
     projectIdOnChain,
     clientAmount,
     freelancerAmount,
@@ -921,21 +924,21 @@ export async function resolveDisputeMultisigOnChain(params: {
     onStatusUpdate,
   } = params;
 
+  const signers = signerAddresses ?? [arbiter1Address, arbiter2Address];
   const platformScVal = platformAddress
     ? Address.fromString(platformAddress).toScVal()
     : xdr.ScVal.scvVoid();
 
   const args: xdr.ScVal[] = [
     nativeToScVal(BigInt(projectIdOnChain), { type: 'u64' }),
-    Address.fromString(arbiter1Address).toScVal(),
-    Address.fromString(arbiter2Address).toScVal(),
+    xdr.ScVal.scvVec(signers.map((address) => Address.fromString(address).toScVal())),
     nativeToScVal(parseUnitsToStroops(String(clientAmount)), { type: 'i128' }),
     nativeToScVal(parseUnitsToStroops(String(freelancerAmount)), { type: 'i128' }),
     platformScVal,
   ];
 
   return invokeSorobanMethod({
-    callerAddress: arbiter1Address,
+    callerAddress: signers[0] ?? arbiter1Address,
     contractAddress,
     functionName: 'resolve_dispute_multisig',
     args,

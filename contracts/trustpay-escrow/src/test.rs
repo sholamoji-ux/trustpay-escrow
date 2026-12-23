@@ -1098,7 +1098,10 @@ fn test_multisig_dispute_resolution_2_of_3() {
     escrow_client.raise_dispute(&client_addr, &p_id);
 
     // Arbiter 1 and Arbiter 2 reach 2-of-3 threshold consensus to split 400 client / 600 freelancer
-    escrow_client.resolve_dispute_multisig(&p_id, &arbiter1, &arbiter2, &400, &600, &None);
+    let mut signers = Vec::new(&env);
+    signers.push_back(arbiter1);
+    signers.push_back(arbiter2);
+    escrow_client.resolve_dispute_multisig(&p_id, &signers, &400, &600, &None);
 
     assert_eq!(token_client.balance(&client_addr), 400);
     assert_eq!(token_client.balance(&freelancer_addr), 600);
@@ -1187,7 +1190,10 @@ fn test_multisig_dispute_same_arbiter_fails() {
     escrow_client.raise_dispute(&client_addr, &p_id);
 
     // Passing the same arbiter twice must fail
-    let res = escrow_client.try_resolve_dispute_multisig(&p_id, &arbiter1, &arbiter1, &500, &500, &None);
+    let mut signers = Vec::new(&env);
+    signers.push_back(arbiter1.clone());
+    signers.push_back(arbiter1);
+    let res = escrow_client.try_resolve_dispute_multisig(&p_id, &signers, &500, &500, &None);
     assert_eq!(res, Err(Ok(EscrowError::ArbitersMustBeDistinct)));
 }
 
